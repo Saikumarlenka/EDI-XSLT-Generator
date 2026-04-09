@@ -1,0 +1,183 @@
+version: "3.9"
+
+# ─────────────────────────────────────────────────────────────
+# XSLT Generator — Full Development Stack
+#
+# Services:
+#   postgres  — stores job history, status, generated XSLT
+#   redis     — Celery message broker + result backend
+#   chromadb  — vector store for RAG (XSLT snippet retrieval)
+#   ollama    — local LLM server (LLaMA 3 + DeepSeek-Coder)
+#   backend   — FastAPI app
+#   worker    — Celery worker (runs the LLM pipeline)
+#   frontend  — React Vite dev server
+#
+# Start everything:
+#   docker compose up -d
+#
+# Pull LLM models (first time only):
+#   docker exec -it xslt_ollama ollama pull llama3:8b
+#   docker exec -it xslt_ollama ollama pull deepseek-coder-v2:16b
+#
+# Run database migrations (first time only):
+#   docker exec -it xslt_backend alembic upgrade head
+# ─────────────────────────────────────────────────────────────
+
+services:
+
+  # ── PostgreSQL ──────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: xslt_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Redis ───────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: xslt_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── ChromaDB ────────────────────────────────────────────
+  chromadb:
+    image: chromadb/chroma:latest
+    container_name: xslt_chromadb
+    restart: unless-stopped
+    environment:
+      - ANONYMIZED_TELEMETRY=false
+      - ALLOW_RESET=true
+    volumes:
+      - chroma_data:/chroma/chroma
+    ports:
+      - "8001:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000/api/v1/heartbeat || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # ── Ollama (LLaMA 3 + DeepSeek-Coder) ──────────────────
+  # Remove the 'deploy' block below if your machine has no NVIDIA GPU
+  # CPU-only inference works but is much slower
+  ollama:
+    image: ollama/ollama:latest
+    container_name: xslt_ollama
+    restart: unless-stopped
+    volumes:
+      - ollama_models:/root/.ollama
+    ports:
+      - "11434:11434"
+    # Uncomment for GPU support:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+  # ── FastAPI Backend ─────────────────────────────────────
+  backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    container_name: xslt_backend
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      - POSTGRES_HOST=postgres
+      - CHROMA_HOST=chromadb
+      - CHROMA_PORT=8000
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - REDIS_URL=redis://redis:6379/0
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    volumes:
+      - ../backend:/app          # hot reload — code changes reflect instantly
+      - ../data:/app/data        # EDI schemas and sample XMLs
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      chromadb:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+
+  # ── Celery Worker ───────────────────────────────────────
+  # Runs the actual LLM pipeline in the background
+  # Separate from backend so LLM processing never blocks API requests
+  worker:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    container_name: xslt_worker
+    restart: unless-stopped
+    command: >
+      celery -A app.tasks.celery_app worker
+      --loglevel=info
+      --concurrency=2
+      --queues=celery
+    env_file:
+      - ../.env
+    environment:
+      - POSTGRES_HOST=postgres
+      - CHROMA_HOST=chromadb
+      - CHROMA_PORT=8000
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - REDIS_URL=redis://redis:6379/0
+      - DATABASE_URL=postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    volumes:
+      - ../backend:/app
+      - ../data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_started
+
+  # ── React Frontend (dev) ────────────────────────────────
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile.dev
+    container_name: xslt_frontend
+    restart: unless-stopped
+    environment:
+      - VITE_API_BASE_URL=http://localhost:8000/api/v1
+    volumes:
+      - ../frontend:/app
+      - /app/node_modules          # keep node_modules inside container
+    ports:
+      - "5173:5173"
+    depends_on:
+      - backend
+
+volumes:
+  postgres_data:
+  chroma_data:
+  ollama_models:

@@ -1,0 +1,52 @@
+# ── FastAPI web framework ─────────────────────────────────
+# FastAPI handles HTTP requests from the React frontend
+fastapi==0.111.0
+uvicorn[standard]==0.29.0      # ASGI server that runs FastAPI
+python-multipart==0.0.9        # Required for file upload (requirement doc)
+
+# ── Database ──────────────────────────────────────────────
+# We store every generation job (status, input, output) in PostgreSQL
+sqlalchemy[asyncio]==2.0.30    # ORM - maps Python classes to DB tables
+asyncpg==0.29.0                # Async PostgreSQL driver (needed by SQLAlchemy async)
+alembic==1.13.1                # DB migration tool - manages schema changes safely
+
+# ── Data validation ───────────────────────────────────────
+# Pydantic validates every API request and response shape
+pydantic==2.7.1
+pydantic-settings==2.2.1       # Loads settings from .env file
+
+# ── Celery task queue ─────────────────────────────────────
+# LLM generation takes 30-120 seconds - we run it in background workers
+# so FastAPI can return immediately with a job ID
+celery==5.4.0
+redis==5.0.4                   # Redis is the message broker for Celery
+
+# ── AI Pipeline: STAGE 1 - LLaMA 3 via Ollama ────────────
+ollama==0.2.0                  # Python client for Ollama local LLM server
+
+# ── AI Pipeline: STAGE 2 - ChromaDB RAG ──────────────────
+chromadb==0.5.0                # Vector database - stores and retrieves XSLT snippets
+langchain==0.2.1               # Orchestration - chunks documents for embedding
+langchain-community==0.2.1     # LangChain community integrations
+
+# ── AI Pipeline: STAGE 3 - DeepSeek via Ollama ───────────
+# Uses same ollama client as LLaMA above
+
+# ── AI Pipeline: STAGE 4 - lxml Validator ────────────────
+lxml==5.2.1                    # Parses and runs XSLT, catches transform errors
+
+# ── Document parsing (requirement doc input) ──────────────
+python-docx==1.1.0             # Parse .docx Word documents
+pypdf==4.2.0                   # Parse .pdf files
+
+# ── HTTP client ───────────────────────────────────────────
+httpx==0.27.0                  # Async HTTP - used in tests
+
+# ── Utilities ─────────────────────────────────────────────
+python-dotenv==1.0.1           # Load .env file
+tenacity==8.3.0                # Retry decorator (for Ollama calls)
+
+# ── Testing ───────────────────────────────────────────────
+pytest==8.2.0
+pytest-asyncio==0.23.7
+ruff==0.4.4                    # Fast Python linter
